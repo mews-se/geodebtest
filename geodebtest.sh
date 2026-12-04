@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 export LANG=C
 
-SCRIPT_VERSION="v2026.09.18"
+SCRIPT_VERSION="v2026.12.04"
 
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 SUITE="stable"
@@ -301,8 +301,8 @@ pick_large_file() {
 
   local url
   for url in "${candidates[@]}"; do
-    if curl -L -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 -I "$url" 2>/dev/null \
-      | grep -qE '^HTTP/[0-9.]+ 200'; then
+    if grep -qE '^HTTP/[0-9.]+ 200' \
+      <<< "$(curl -L -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 -I "$url" 2>/dev/null)"; then
       printf "%s\n" "$url"
       return 0
     fi
@@ -322,8 +322,8 @@ pick_small_file() {
 
   local url
   for url in "${candidates[@]}"; do
-    if curl -L -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 -I "$url" 2>/dev/null \
-      | grep -qE '^HTTP/[0-9.]+ 200'; then
+    if grep -qE '^HTTP/[0-9.]+ 200' \
+      <<< "$(curl -L -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 -I "$url" 2>/dev/null)"; then
       printf "%s\n" "$url"
       return 0
     fi
@@ -582,7 +582,7 @@ fi
 cc_label="$(printf '%s' "$COUNTRY" | tr '[:upper:]' '[:lower:]')"
 [[ "$cc_label" == gb ]] && cc_label=uk
 CC_ALIAS="ftp.${cc_label}.debian.org"
-if ! printf '%s\n' "${MIRRORS[@]}" | cut -f1 | grep -Fxq "$CC_ALIAS"; then
+if ! grep -Fxq "$CC_ALIAS" <<< "$(printf '%s\n' "${MIRRORS[@]}" | cut -f1)"; then
   if curl -fL -o /dev/null -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 \
       "https://${CC_ALIAS}/debian/dists/${SUITE}/Release" >/dev/null 2>&1 || \
      curl -fL -o /dev/null -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time 10 \
