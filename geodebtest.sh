@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 export LANG=C
 
-SCRIPT_VERSION="v2026.12.04"
+SCRIPT_VERSION="v2026.12.18"
 
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 SUITE="stable"
@@ -725,23 +725,11 @@ known_mirror_hosts() {
   printf '%s' "$out"
 }
 
-# Rewrites archive mirror URLs in a classic sources.list. A line is only
-# rewritten if its host is a registered Debian mirror, a *.debian.org name,
-# or serves from the path /debian (typical for delisted mirrors). Third-party
-# repos (docker etc.) and security.debian.org are left untouched.
-update_classic_sources() {
-  local file="$1"
-  local base="$2"
-  local known
-  known="$(known_mirror_hosts)"
-  local tmp
-  tmp="$(mktemp "${WORKDIR}/sources.XXXXXX")"
-
-  awk -v base="${base%/}" -v knownfile="$known" '
-    BEGIN {
-      while ((getline h < knownfile) > 0) K[h] = 1
-      close(knownfile)
-    }
+# A URL counts as a Debian archive mirror if its host is a registered
+# mirror (K, from known_mirror_hosts), a *.debian.org name, or serves from
+# the path /debian (typical for delisted mirrors). Third-party repos
+# (docker etc.) and security.debian.org do not. Shared by both rewrites.
+IS_ARCHIVE_URL_AWK='
     function is_archive_url(url,    rest, slash, host, path) {
       if (url !~ /^https?:\/\//) return 0
       rest = url
@@ -755,6 +743,22 @@ update_classic_sources() {
       if (host ~ /\.debian\.org$/) return 1
       if (path == "/debian" || path == "/debian/") return 1
       return 0
+    }
+'
+
+# Rewrites archive mirror URLs in a classic sources.list, one line at a time.
+update_classic_sources() {
+  local file="$1"
+  local base="$2"
+  local known
+  known="$(known_mirror_hosts)"
+  local tmp
+  tmp="$(mktemp "${WORKDIR}/sources.XXXXXX")"
+
+  awk -v base="${base%/}" -v knownfile="$known" "$IS_ARCHIVE_URL_AWK"'
+    BEGIN {
+      while ((getline h < knownfile) > 0) K[h] = 1
+      close(knownfile)
     }
     # Lines for a -security suite are never touched: the security archive
     # lives at debian-security, not on the archive mirrors.
@@ -778,19 +782,46 @@ update_classic_sources() {
   rm -f "$tmp"
 }
 
-# Rewrites URIs in a deb822 debian.sources. Stanzas mentioning security
-# are left untouched.
+# Rewrites URIs in a deb822 debian.sources. A stanza is only rewritten if
+# every one of its URIs is an archive mirror by the same test as the classic
+# path; stanzas mentioning security, or carrying any other repo, are left
+# untouched.
 update_deb822_sources() {
   local file="$1"
   local base="$2"
+  local known
+  known="$(known_mirror_hosts)"
   local tmp
   tmp="$(mktemp "${WORKDIR}/deb822.XXXXXX")"
 
-  awk -v base="${base%/}" '
-    BEGIN { RS = ""; FS = "\n"; OFS = "\n" }
+  awk -v base="${base%/}" -v knownfile="$known" "$IS_ARCHIVE_URL_AWK"'
+    BEGIN {
+      # read the host list line by line before switching to paragraph mode
+      while ((getline h < knownfile) > 0) K[h] = 1
+      close(knownfile)
+      RS = ""; FS = "\n"; OFS = "\n"
+    }
+    function all_uris_archive(    i, n, k, cont, uris, list) {
+      uris = ""
+      cont = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^URIs:/) { uris = substr($i, 6); cont = 1 }
+        else if (cont && $i ~ /^[ \t]/) uris = uris " " $i
+        else cont = 0
+      }
+      n = split(uris, list, /[ \t]+/)
+      k = 0
+      for (i = 1; i <= n; i++) {
+        if (list[i] == "") continue
+        if (!is_archive_url(list[i])) return 0
+        k++
+      }
+      return k > 0
+    }
     {
       if (NR > 1) printf "\n"
-      if ($0 ~ /security\.debian\.org/ || $0 ~ /debian-security/ || $0 ~ /Suites:[^\n]*-security/) {
+      if ($0 ~ /security\.debian\.org/ || $0 ~ /debian-security/ || $0 ~ /Suites:[^\n]*-security/ \
+          || !all_uris_archive()) {
         print $0
         next
       }
